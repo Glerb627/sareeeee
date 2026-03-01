@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sawblade Extraction</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+        body { margin: 0; overflow: hidden; background: #111; color: #fff; font-family: 'Press Start 2P', monospace; user-select: none; }
+        canvas { display: block; }
+        .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,0.85); z-index: 10; }
+        .hidden { display: none !important; }
+        .btn { padding: 15px 30px; margin: 10px; background: #ef4444; color: white; border: 4px solid #7f1d1d; cursor: pointer; text-transform: uppercase; font-size: 14px; transition: transform 0.1s, filter 0.1s; }
+        .btn:hover { transform: scale(1.05); filter: brightness(1.2); }
+        .btn:active { transform: scale(0.95); }
+        .btn-blue { background: #3b82f6; border-color: #1e3a8a; }
+        .btn-gold { background: #fbbf24; border-color: #b45309; color: #000; }
+        .btn-purple { background: #a855f7; border-color: #581c87; }
+        .ui-panel { background: rgba(30, 30, 30, 0.9); border: 4px solid #444; padding: 20px; text-align: center; max-width: 800px; width: 90%; max-height: 80vh; overflow-y: auto; }
+        .grid-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1px)); gap: 10px; justify-content: center; margin-top: 20px; }
+        .skin-item { width: 64px; height: 64px; border: 2px solid #444; cursor: pointer; background: #222; }
+        .skin-item:hover { border-color: #fff; }
+        .skin-item.selected { border-color: #22c55e; box-shadow: 0 0 10px #22c55e; }
+        .skin-item.locked { filter: grayscale(100%) brightness(0.3); cursor: not-allowed; }
+        
+        /* Tooltip */
+        #custom-tooltip { position: fixed; pointer-events: none; background: rgba(0,0,0,0.9); border: 2px solid #fff; padding: 10px; z-index: 100; transform: translate(15px, 15px); }
+        
+        .rarity-common { border-color: #94a3b8; } .rarity-uncommon { border-color: #22c55e; } .rarity-rare { border-color: #3b82f6; }
+        .rarity-epic { border-color: #a855f7; } .rarity-mythic { border-color: #ef4444; } .rarity-legendary { border-color: #fbbf24; }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer" class="absolute top-0 left-0 w-full p-4 pointer-events-none hidden z-0 flex justify-between">
+        <div class="text-xl text-yellow-400 drop-shadow-md">🪙 <span id="hud-coins">0</span></div>
+        <div class="text-xl drop-shadow-md" id="mp-hud-info"></div>
+    </div>
+    <div id="time-container" class="absolute top-2 left-1/2 -translate-x-1/2 w-1/2 h-4 border-2 border-white bg-black hidden z-0">
+        <div id="time-fill" class="h-full bg-white transition-all w-full"></div>
+    </div>
+
+    <div id="custom-tooltip" class="hidden text-left flex flex-col gap-1">
+        <span id="tooltip-name" class="font-bold text-sm"></span>
+        <span id="tooltip-rarity" class="text-xs uppercase tracking-widest"></span>
+    </div>
+
+    <div id="menu" class="overlay">
+        <h1 class="text-6xl text-red-500 mb-2 drop-shadow-[0_5px_5px_rgba(0,0,0,1)] text-center">SAWBLADE</h1>
+        <h2 class="text-2xl text-yellow-400 mb-8 drop-shadow-[0_2px_2px_rgba(0,0,0,1)]">EXTRACTION</h2>
+        
+        <div class="flex gap-4 mb-8 text-xl bg-black/50 p-4 border-2 border-gray-600">
+            <div class="text-yellow-400">🪙 <span id="menu-coins">0</span></div>
+            <div class="text-white">🏆 <span id="best-val">0</span></div>
+        </div>
+
+        <div class="flex flex-col gap-2 w-64">
+            <button class="btn btn-blue" onclick="startGame()">SINGLEPLAYER</button>
+            <button class="btn btn-purple" onclick="showWagerScreen()">MULTIPLAYER</button>
+            <button class="btn btn-gold" id="menu-wheel-btn" onclick="startWheel()">SPIN WHEEL</button>
+            <button class="btn" id="menu-gumball-btn" onclick="startGumball()">GUMBALL</button>
+            <div class="flex gap-2 w-full mt-4">
+                <button class="btn w-1/2 !m-0 !text-[10px]" onclick="showSkins()">SKINS</button>
+                <button class="btn w-1/2 !m-0 !text-[10px]" onclick="showMpShop()">MP SHOP</button>
+            </div>
+        </div>
+        <div id="connection-status" class="mt-8 text-xs text-gray-400">CONNECTING TO SERVER...</div>
+    </div>
+
+    <div id="wager-screen" class="overlay hidden">
+        <div class="ui-panel">
+            <h2 class="text-3xl text-purple-400 mb-4">WAGER MATCH</h2>
+            <p class="text-sm text-gray-300 mb-6 leading-relaxed">Enter the extraction zone. If you survive and extract, you keep your loot. If you kill a player, you get a multiplier of their wager based on yours. If you die, you lose your wager.</p>
+            <div class="mb-4">
+                <span class="text-yellow-400">YOUR COINS: <span id="wager-available-coins">0</span></span>
+            </div>
+            <input type="number" id="wager-input" class="bg-black border-4 border-purple-500 text-white p-4 text-center text-xl mb-4 w-full" min="2" value="2">
+            <p class="text-xs text-red-400 mb-6">MINIMUM WAGER: 2 COINS</p>
+            <div class="flex justify-center gap-4">
+                <button class="btn btn-purple" onclick="joinMultiplayer()">ENTER ZONE</button>
+                <button class="btn" onclick="showMainMenu()">CANCEL</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="mp-shop" class="overlay hidden">
+        <div class="ui-panel w-[800px]">
+            <h2 class="text-3xl text-purple-400 mb-2">BLACK MARKET</h2>
+            <p class="text-xs text-gray-400 mb-6">MULTIPLAYER ABILITIES & UPGRADES</p>
+            <div class="text-yellow-400 mb-4">🪙 <span id="mp-shop-coins">0</span></div>
+            
+            <div class="grid grid-cols-2 gap-4 text-left">
+                <div class="border-2 border-gray-600 p-4 bg-black/50 flex flex-col justify-between">
+                    <div>
+                        <h3 class="text-blue-400">DASH MASTERY</h3>
+                        <p class="text-[10px] text-gray-400 mt-2">Reduces dash cooldown by 20%.</p>
+                    </div>
+                    <button class="btn btn-blue !p-2 !mt-4 !text-xs w-full">BUY (500🟡)</button>
+                </div>
+                <div class="border-2 border-gray-600 p-4 bg-black/50 flex flex-col justify-between">
+                    <div>
+                        <h3 class="text-red-400">GROUNDSLAM</h3>
+                        <p class="text-[10px] text-gray-400 mt-2">Press DOWN while in air to slam. Kills instantly.</p>
+                    </div>
+                    <button class="btn btn-blue !p-2 !mt-4 !text-xs w-full">BUY (1000🟡)</button>
+                </div>
+                </div>
+            
+            <button class="btn mt-8" onclick="showMainMenu()">BACK</button>
+        </div>
+    </div>
+
+    <div id="game-over" class="overlay hidden">
+        <h1 id="death-title" class="text-6xl text-red-500 mb-4 drop-shadow-md">WASTED</h1>
+        <p class="text-xl mb-2">SCORE: <span id="final-score">0</span></p>
+        <p class="text-lg text-yellow-400 mb-8">+<span id="earned-coins">0</span> COINS</p>
+        <button class="btn" onclick="showMainMenu()">MENU</button>
+    </div>
+
+    <script>
+        // --- GLOBALS & SETUP ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        let width, height, groundY;
+        
+        const GAME_STATE = { MENU: 0, PLAYING_SP: 1, PLAYING_MP: 2, GAMEOVER: 3, DEATH: 4 };
+        let currentState = GAME_STATE.MENU;
+        
+        let globalTick = 0;
+        let keys = {};
+        
+        // Singleplayer specific
+        let score = 0, gameTime = 100, blades = [], singlePlayerCoins = [], spawnTimer = 0, spawnRate = 45;
+        
+        // Multiplayer specific
+        let socket;
+        let mpPlayers = {};
+        let mpCoins = [];
+        let mpPortals = [];
+        let camX = 0; // Side-scrolling camera
+        let myWager = 0;
+        
+        // Player object
+        let player = {
+            x: 0, y: 0, w: 32, h: 32, vx: 0, vy: 0, speed: 6, jump: -12, gravity: 0.6, 
+            grounded: false, angle: 0, trail: [], isDashing: false, dashTimer: 0, dashCooldown: 0
+        };
+
+        // Simulated Save Data (Normally loaded from localStorage)
+        let saveData = {
+            economy: { coins: 50, gumballCount: 0, wheelCount: 0 },
+            stats: { highScore: 0 },
+            profile: { name: "Player" + Math.floor(Math.random()*1000), skin: 'default' },
+            inventory: { skins: ['default'], bgs: ['default'], mpAbilities: [] },
+            settings: { bg: 'default' }
+        };
+
+        // Simplified Skins & Constants for single-file functionality
+        const SKINS = { 'default': { name: 'Basic', color: '#fff', rarity: 'common' } };
+        let stars = []; for(let i=0; i<50; i++) stars.push({x: Math.random()*2000, y: Math.random()*1000, size: Math.random()*2+1, color: `rgba(255,255,255,${Math.random()})`, blink: Math.random()*100});
+        let particles = [], floatingTexts = [];
+
+        // --- NETWORKING (MULTIPLAYER) ---
+        function initSocket() {
+            socket = io('https://sawblade-server.onrender.com');
+            
+            socket.on('connect', () => {
+                document.getElementById('connection-status').innerText = "SERVER: ONLINE";
+                document.getElementById('connection-status').classList.replace('text-gray-400', 'text-green-400');
+            });
+
+            socket.on('init_game', (data) => {
+                mpPlayers = data.players;
+                mpCoins = data.mapCoins;
+                mpPortals = data.extractionPortals;
+                
+                // Set initial position
+                player.x = 0; player.y = 0;
+                currentState = GAME_STATE.PLAYING_MP;
+                document.getElementById('ui-layer').classList.remove('hidden');
+                updateHUD();
+            });
+
+            socket.on('player_joined', (p) => { mpPlayers[p.id] = p; });
+            socket.on('player_moved', (p) => { if(mpPlayers[p.id]) Object.assign(mpPlayers[p.id], p); });
+            
+            socket.on('player_killed', (data) => {
+                if(data.victimId === socket.id) {
+                    // I died!
+                    triggerDeath("KILLED IN ACTION", 0);
+                } else if (data.killerId === socket.id) {
+                    // I killed someone!
+                    saveData.economy.coins = data.newCoins;
+                    updateHUD();
+                    createFloatingText("KILL!", player.x, player.y - 40, '#ef4444');
+                }
+                delete mpPlayers[data.victimId];
+            });
+
+            socket.on('map_coins_update', (coins) => { mpCoins = coins; });
+            socket.on('update_inventory', (coins) => { 
+                saveData.economy.coins = coins; 
+                updateHUD(); 
+            });
+
+            socket.on('extraction_success', (extractedCoins) => {
+                saveData.economy.coins = extractedCoins;
+                triggerDeath("EXTRACTED!", extractedCoins, true); // Use death screen as win screen
+            });
+
+            socket.on('player_left', (id) => { delete mpPlayers[id]; });
+        }
+
+        // --- UI MANAGERS ---
+        function updateMenuUI() {
+            document.getElementById('menu-coins').innerText = saveData.economy.coins;
+            document.getElementById('best-val').innerText = saveData.stats.highScore;
+            document.getElementById('wager-available-coins').innerText = saveData.economy.coins;
+            document.getElementById('mp-shop-coins').innerText = saveData.economy.coins;
+            updateHUD();
+        }
+
+        function updateHUD() {
+            document.getElementById('hud-coins').innerText = saveData.economy.coins;
+            if(currentState === GAME_STATE.PLAYING_MP) {
+                document.getElementById('mp-hud-info').innerText = `WAGER: ${myWager}🟡`;
+            } else {
+                document.getElementById('mp-hud-info').innerText = "";
+            }
+        }
+
+        function showMainMenu() { currentState = GAME_STATE.MENU; document.querySelectorAll('.overlay').forEach(el => el.classList.add('hidden')); document.getElementById('menu').classList.remove('hidden'); updateMenuUI(); }
+        function showWagerScreen() { document.getElementById('menu').classList.add('hidden'); document.getElementById('wager-screen').classList.remove('hidden'); updateMenuUI(); }
+        function showMpShop() { document.getElementById('menu').classList.add('hidden'); document.getElementById('mp-shop').classList.remove('hidden'); updateMenuUI(); }
+        function showSkins() { alert("Skins menu requires full asset object. Skipped for logic demo."); }
+        function startWheel() { alert("Wheel requires canvas assets. Skipped for logic demo."); }
+        function startGumball() { alert("Gumball requires canvas assets. Skipped for logic demo."); }
+
+        // --- GAME START / END ---
+        window.startGame = function() {
+            currentState = GAME_STATE.PLAYING_SP; score = 0; gameTime = 100; blades = []; singlePlayerCoins = [];
+            player.x = width/2 - 16; player.y = groundY - 32; player.vx = 0; player.vy = 0;
+            document.querySelectorAll('.overlay').forEach(el => el.classList.add('hidden')); 
+            document.getElementById('ui-layer').classList.remove('hidden'); document.getElementById('time-container').classList.remove('hidden');
+            updateHUD();
+        }
+
+        window.joinMultiplayer = function() {
+            const wagerInput = parseInt(document.getElementById('wager-input').value);
+            if (wagerInput < 2) return alert("Minimum wager is 2!");
+            if (wagerInput > saveData.economy.coins) return alert("Not enough coins!");
+            
+            myWager = wagerInput;
+            document.querySelectorAll('.overlay').forEach(el => el.classList.add('hidden'));
+            
+            // Connect & join via socket
+            if(!socket) initSocket();
+            socket.emit('join_multiplayer', { name: saveData.profile.name, skin: saveData.profile.skin, wager: myWager });
+        }
+
+        window.triggerDeath = function(title = "WASTED", earned = 0, isWin = false) {
+            currentState = GAME_STATE.DEATH;
+            document.getElementById('ui-layer').classList.add('hidden');
+            document.getElementById('time-container').classList.add('hidden');
+            
+            document.getElementById('death-title').innerText = title;
+            document.getElementById('death-title').className = `text-6xl mb-4 drop-shadow-md ${isWin ? 'text-green-500' : 'text-red-500'}`;
+            document.getElementById('final-score').innerText = currentState === GAME_STATE.PLAYING_MP ? myWager : score;
+            document.getElementById('earned-coins').innerText = earned;
+            
+            setTimeout(() => {
+                document.getElementById('game-over').classList.remove('hidden');
+            }, 1500); // Wait 1.5s for death animation
+        }
+
+        // --- CORE GAME LOOP ---
+        function loop() {
+            requestAnimationFrame(loop);
+            
+            // Background
+            ctx.fillStyle = '#111'; ctx.fillRect(0,0,width,height);
+            stars.forEach(s => { s.blink++; if(Math.sin(s.blink * 0.1) > 0) { ctx.fillStyle = s.color; ctx.fillRect(s.x - (camX*0.1), s.y, s.size, s.size); } });
+
+            if (currentState === GAME_STATE.MENU) return;
+
+            globalTick++;
+            
+            // Physics & Input
+            if (currentState !== GAME_STATE.DEATH) {
+                if (player.dashCooldown > 0) player.dashCooldown--;
+                if (player.isDashing) {
+                    player.dashTimer--;
+                    player.x += player.vx;
+                    if (player.dashTimer <= 0) { player.isDashing = false; player.vx *= 0.3; }
+                } else {
+                    if (keys['ArrowLeft'] || keys['KeyA']) player.vx = -player.speed; else if (keys['ArrowRight'] || keys['KeyD']) player.vx = player.speed; else player.vx *= 0.75; 
+                    player.vy += player.gravity; player.x += player.vx; player.y += player.vy;
+                }
+
+                // Floor collision
+                if (player.y > groundY - player.h) {
+                    player.y = groundY - player.h; player.vy = 0; player.grounded = true;
+                } else { player.grounded = false; }
+            }
+
+            // --- MODE SPECIFIC LOGIC ---
+            if (currentState === GAME_STATE.PLAYING_SP) {
+                camX = 0; // Fixed camera for SP
+                // SP Limits
+                if (player.x < 0) player.x = 0; if (player.x > width - player.w) player.x = width - player.w;
+                
+                // Time drain
+                gameTime -= 0.18; 
+                if (gameTime <= 0) {
+                    // SP Payout logic (NERFED)
+                    const earned = Math.ceil(score * 0.1); // Used to be 0.5
+                    saveData.economy.coins += earned;
+                    if(score > saveData.stats.highScore) saveData.stats.highScore = score;
+                    triggerDeath("OUT OF TIME", earned); 
+                }
+                document.getElementById('time-fill').style.width = Math.max(0, gameTime) + "%";
+
+                // Blade Logic (Simplified for space)
+                spawnTimer++; if (spawnTimer > spawnRate) { blades.push({ x: Math.random() * width, y: -50, vx: (Math.random()-0.5)*8, vy: 5 }); spawnTimer = 0; }
+                blades.forEach(b => { b.x+=b.vx; b.y+=b.vy; if(b.y > groundY-30) b.vy*=-0.8; if(Math.hypot((player.x+16)-(b.x+15), (player.y+16)-(b.y+15)) < 30) triggerDeath("CHOPPED", Math.ceil(score*0.1)); });
+
+            } else if (currentState === GAME_STATE.PLAYING_MP) {
+                // Side-scrolling camera follows player
+                camX = player.x - width / 2;
+
+                // Send position to server
+                if (globalTick % 2 === 0 && socket) {
+                    socket.emit('move', { x: player.x, y: player.y, isDashing: player.isDashing });
+                }
+
+                // Hit Detection (PVP Dash Kill)
+                if (player.isDashing) {
+                    for (let id in mpPlayers) {
+                        let p2 = mpPlayers[id];
+                        if (Math.hypot((player.x+16) - (p2.x+16), (player.y+16) - (p2.y+16)) < 40) {
+                            socket.emit('combat_kill', id); // Claim the bounty!
+                        }
+                    }
+                }
+
+                // Map Coin Collection
+                mpCoins.forEach(coin => {
+                    if (Math.hypot((player.x+16) - coin.x, (player.y+16) - coin.y) < 30) {
+                        socket.emit('collect_coin', coin.id);
+                        createFloatingText("+COIN", coin.x, coin.y, '#fbbf24');
+                        coin.y = 9999; // Move offscreen to hide instantly
+                    }
+                });
+
+                // Portal Extraction Check
+                mpPortals.forEach(portal => {
+                    if (Math.hypot((player.x+16) - portal.x, (player.y+16) - portal.y) < 50) {
+                        socket.emit('extract', portal.id);
+                    }
+                });
+            }
+
+            drawGame();
+        }
+
+        function drawGame() {
+            ctx.save();
+            ctx.translate(-camX, 0); // Apply camera offset
+
+            // Draw Floor
+            const startX = Math.floor(camX / 40) * 40;
+            for(let i = -40; i < width + 80; i += 40) {
+                ctx.fillStyle = (startX + i) % 80 === 0 ? '#333' : '#222';
+                ctx.fillRect(startX + i, groundY, 40, height - groundY);
+            }
+            ctx.fillStyle = '#fff'; ctx.fillRect(camX, groundY, width, 4);
+
+            if (currentState === GAME_STATE.PLAYING_MP) {
+                // Portals & Distance Pings
+                mpPortals.forEach(p => {
+                    ctx.fillStyle = '#a855f7';
+                    ctx.beginPath(); ctx.arc(p.x, p.y, 40 + Math.sin(globalTick*0.1)*10, 0, Math.PI*2); ctx.fill();
+                    
+                    // Distance Ping Logic
+                    let dist = Math.floor(Math.abs(player.x - p.x));
+                    ctx.fillStyle = '#fff'; ctx.font = '10px "Press Start 2P"'; ctx.textAlign = 'center';
+                    ctx.fillText(`${dist}m`, p.x, p.y - 60);
+                });
+
+                // Map Coins
+                mpCoins.forEach(c => {
+                    if(c.y > 900) return; // Collected
+                    ctx.fillStyle = '#fbbf24'; ctx.fillRect(c.x-8, c.y-8, 16, 16);
+                });
+
+                // Other Players
+                for (let id in mpPlayers) {
+                    let p2 = mpPlayers[id];
+                    ctx.fillStyle = p2.isDashing ? '#ef4444' : '#3b82f6';
+                    ctx.fillRect(p2.x, p2.y, 32, 32);
+                    ctx.fillStyle = '#fff'; ctx.font = '8px "Press Start 2P"'; ctx.textAlign = 'center';
+                    ctx.fillText(`W:${p2.wager}`, p2.x+16, p2.y-10);
+                }
+            }
+
+            // Draw Singleplayer Blades
+            blades.forEach(b => {
+                ctx.fillStyle = '#94a3b8'; ctx.beginPath(); ctx.arc(b.x, b.y, 20, 0, Math.PI*2); ctx.fill();
+            });
+
+            // Draw Local Player
+            if(currentState !== GAME_STATE.DEATH) {
+                ctx.fillStyle = player.isDashing ? '#fff' : '#22c55e';
+                ctx.fillRect(player.x, player.y, player.w, player.h);
+            }
+
+            // Draw floating text
+            floatingTexts.forEach((ft, i) => {
+                ctx.globalAlpha = ft.life; ctx.fillStyle = ft.color;
+                ctx.font = '12px "Press Start 2P"'; ctx.textAlign = 'center';
+                ctx.fillText(ft.text, ft.x, ft.y);
+                ft.y -= 1; ft.life -= 0.02;
+                if(ft.life <= 0) floatingTexts.splice(i, 1);
+            });
+            ctx.globalAlpha = 1;
+
+            ctx.restore(); // Restore camera
+        }
+
+        function createFloatingText(text, x, y, color) {
+            floatingTexts.push({ text, x, y, color, life: 1.0 });
+        }
+
+        // --- INIT & INPUT ---
+        window.onload = function() {
+            width = window.innerWidth; height = window.innerHeight; 
+            canvas.width = width; canvas.height = height; groundY = height - 100;
+            showMainMenu();
+            loop();
+        }
+        
+        window.addEventListener('resize', () => { 
+            width = window.innerWidth; height = window.innerHeight; 
+            canvas.width = width; canvas.height = height; groundY = height - 100; 
+        });
+        
+        window.addEventListener('keydown', e => { 
+            if(currentState === GAME_STATE.PLAYING_SP || currentState === GAME_STATE.PLAYING_MP) {
+                if ((e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') && player.grounded) {
+                    player.vy = player.jump;
+                }
+                if (e.key === 'Shift' && player.dashCooldown <= 0 && !player.isDashing) {
+                    player.isDashing = true; player.dashTimer = 15; player.dashCooldown = 100; player.vy = 0;
+                    let dir = keys['ArrowLeft'] || keys['KeyA'] ? -1 : 1;
+                    player.vx = dir * 25; 
+                }
+            }
+            keys[e.code] = true; 
+        });
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+    </script>
+</body>
+</html>
